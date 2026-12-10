@@ -28,17 +28,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Server icon plus the busiest figure across all servers, e.g. "43%".
+/// Icon only, to stay small: a server rack, a flame when something runs hot, a warning triangle when
+/// a server is unreachable. The figures live in the menu and the desktop widget.
 struct MenuBarLabel: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: symbol)
-            if let peak = monitor.peakPercent {
-                Text(Format.percent(peak)).monospacedDigit()
-            }
-        }
+        Image(systemName: symbol)
+            .help(helpText)
+    }
+
+    private var helpText: String {
+        guard let peak = monitor.peakPercent else { return "Server Pulse" }
+        return "Server Pulse: busiest resource at \(Format.percent(peak))"
     }
 
     private var symbol: String {

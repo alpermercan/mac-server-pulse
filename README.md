@@ -8,8 +8,8 @@ have. If `ssh myserver` works in Terminal, it works here.
 
 ## Features
 
-- **Menu bar summary**: the busiest figure across all servers ("43%"), with a warning icon when a
-  server is unreachable or running hot
+- **Compact menu bar icon** that turns into a flame when a server runs hot and a warning sign when
+  one is unreachable; click it for the details
 - **Per-server cards**: CPU (with load and core count), RAM, swap and disk, with uptime
 - **Docker aware**: container count and the busiest containers by memory. Coolify resource names
   and Docker Compose service names are shown instead of generated container names
