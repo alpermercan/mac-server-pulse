@@ -33,7 +33,31 @@ have. If `ssh myserver` works in Terminal, it works here.
 - Linux servers you can reach with key-based SSH (`ssh user@host` with no password prompt)
 - Docker figures need a user that can run `docker` (root, or a member of the `docker` group)
 
-## Build and install
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alpermercan/mac-server-pulse/main/install.sh | bash
+```
+
+Downloads the latest release, checks its code signature, installs it to `/Applications` and
+launches it. Or grab `ServerPulse.zip` from
+[Releases](https://github.com/alpermercan/mac-server-pulse/releases), unzip it and drag the app to
+`/Applications`. Releases are signed but not notarized, so a manually downloaded copy needs
+**System Settings ▸ Privacy & Security ▸ Open Anyway** once; the script above skips that.
+
+### Updates
+
+Server Pulse checks GitHub for a newer release when it starts and every six hours. When there is
+one, an **Update to x.y.z** button appears at the top of the menu: click it and the app downloads
+the release, verifies that it is signed by the same developer as the copy you are running, replaces
+itself and relaunches. Your servers and settings are kept. Turn the automatic check off, or check
+by hand, from the **⋯** menu in Settings. The check is a single request to the GitHub API and sends
+nothing but the app version.
+
+If you built the app yourself, its signature will not match the releases, so the button opens the
+release page instead of installing.
+
+## Build from source
 
 ```sh
 brew install xcodegen
@@ -44,7 +68,8 @@ make install
 ```
 
 `make install` builds the app, copies it to `/Applications` and launches it. Other targets:
-`make` (build only), `make run`, `make uninstall`, `make clean`.
+`make` (build only), `make run`, `make uninstall`, `make clean`, and `make release VERSION=x.y.z`
+to publish a GitHub release (bump `MARKETING_VERSION` in `project.yml` first).
 
 ### Signing and the widget
 

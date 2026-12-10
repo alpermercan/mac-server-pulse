@@ -73,6 +73,8 @@ struct DraftServer: Identifiable, Equatable {
 
 struct SettingsView: View {
     @EnvironmentObject private var monitor: Monitor
+    @ObservedObject private var updater = Updater.shared
+    @State private var manualCheck = false
 
     @State private var drafts: [DraftServer] = []
     @State private var refreshSeconds = 10
@@ -146,7 +148,18 @@ struct SettingsView: View {
 
                 Spacer()
 
+                Text("v\(updater.currentVersion)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .padding(.trailing, 4)
+
                 Menu {
+                    Button("Check for Updates") {
+                        manualCheck = true
+                        Task { await updater.check() }
+                    }
+                    Toggle("Check for Updates Automatically", isOn: $updater.automaticChecks)
+                    Divider()
                     Button("Import Hosts from ~/.ssh/config", action: importFromSSHConfig)
                     Button("Open servers.json") { NSWorkspace.shared.open(ConfigStore.fileURL) }
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([ConfigStore.fileURL]) }
@@ -218,6 +231,11 @@ struct SettingsView: View {
 
             if let saveError {
                 Text(saveError).font(.caption).foregroundStyle(.red).lineLimit(2)
+            } else if let release = updater.available {
+                Button("Update to \(release.version)") { Task { await updater.install() } }
+                    .controlSize(.small)
+            } else if manualCheck, let message = updateMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             } else if let problem = firstProblem {
                 Text(problem).font(.caption).foregroundStyle(.orange).lineLimit(2)
             }
@@ -234,6 +252,15 @@ struct SettingsView: View {
     }
 
     // MARK: - State
+
+    private var updateMessage: String? {
+        switch updater.phase {
+        case .checking: return "Checking for updates…"
+        case .upToDate: return "Server Pulse \(updater.currentVersion) is up to date."
+        case .failed(let message): return message
+        default: return nil
+        }
+    }
 
     private var editedConfig: AppConfig {
         AppConfig(refreshSeconds: Double(refreshSeconds), servers: drafts.map(\.config))

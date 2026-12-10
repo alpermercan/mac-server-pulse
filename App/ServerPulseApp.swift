@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// First launch with nothing configured: open the settings window instead of an empty menu.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { _ = Updater.shared } // starts the periodic update check
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             MainActor.assumeIsolated {
                 guard let monitor = self?.monitor else { return }

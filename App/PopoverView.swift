@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PopoverView: View {
     @EnvironmentObject private var monitor: Monitor
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,6 +20,7 @@ struct PopoverView: View {
         HStack {
             Text("Server Pulse").font(.headline)
             Spacer()
+            updateControl
             Text("every \(monitor.config.interval)s")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -32,6 +34,36 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    /// Appears only when there is something to do: a newer release, or an update in progress.
+    @ViewBuilder
+    private var updateControl: some View {
+        switch updater.phase {
+        case .downloading, .installing:
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text(updater.phase == .downloading ? "Downloading…" : "Installing…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        default:
+            if let release = updater.available {
+                Button {
+                    Task { await updater.install() }
+                } label: {
+                    Label("Update to \(release.version)", systemImage: "arrow.down.circle.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help(release.notes.isEmpty ? "A new version is available." : release.notes)
+            } else if case .failed(let message) = updater.phase, message.hasPrefix("Update failed") {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                    .help(message)
+            }
+        }
     }
 
     @ViewBuilder
