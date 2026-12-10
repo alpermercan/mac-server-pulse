@@ -39,16 +39,25 @@ struct PopoverView: View {
         if let error = monitor.configError {
             MessageView(symbol: "exclamationmark.triangle",
                         title: "Could not read servers.json",
-                        detail: error)
+                        detail: error,
+                        action: ("Open servers.json", { NSWorkspace.shared.open(ConfigStore.fileURL) }))
         } else if monitor.statuses.isEmpty {
             MessageView(symbol: "server.rack",
                         title: "No servers yet",
-                        detail: "Add your servers to ~/.config/server-pulse/servers.json. Each one needs a name and a host you can already reach with ssh.")
+                        detail: "Add a server you can already reach with ssh, and its CPU, memory and disk show up here.",
+                        action: ("Add a Server…", { openSettings() }))
         } else {
             ScrollView {
                 VStack(spacing: 10) {
                     ForEach(monitor.statuses) { status in
                         ServerCard(status: status)
+                            .contextMenu {
+                                Button("Edit “\(status.name)”…") { openSettings(select: status.id) }
+                                Button("Copy Host") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(status.host, forType: .string)
+                                }
+                            }
                     }
                 }
                 .padding(12)
@@ -60,9 +69,8 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("Edit Servers…") {
-                NSWorkspace.shared.open(ConfigStore.fileURL)
-            }
+            Button("Settings…") { openSettings() }
+                .keyboardShortcut(",", modifiers: .command)
             Toggle("Open at Login", isOn: Binding(
                 get: { monitor.launchAtLogin },
                 set: { monitor.setLaunchAtLogin($0) }
@@ -76,12 +84,20 @@ struct PopoverView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
+
+    private func openSettings(select serverID: String? = nil) {
+        // Close the menu first so the settings window comes to the front.
+        NSApp.windows.filter { $0.isVisible && $0.level.rawValue > NSWindow.Level.normal.rawValue }
+            .forEach { $0.orderOut(nil) }
+        SettingsWindowController.shared.show(monitor: monitor, select: serverID)
+    }
 }
 
 private struct MessageView: View {
     var symbol: String
     var title: String
     var detail: String
+    var action: (String, () -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 8) {
@@ -92,6 +108,9 @@ private struct MessageView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
+            if let action {
+                Button(action.0, action: action.1).padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(20)
@@ -120,6 +139,21 @@ struct ServerCard: View {
 
             if status.reachable {
                 metrics
+            } else if status.cpuPercent != nil || status.memTotal != nil {
+                // Last figures, dimmed, while reconnecting or after a failure.
+                if let error = status.error {
+                    Label(error, systemImage: "bolt.horizontal.circle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Reconnecting…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                metrics.opacity(0.45)
             } else if let error = status.error {
                 Label(error, systemImage: "bolt.horizontal.circle")
                     .font(.caption)

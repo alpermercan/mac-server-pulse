@@ -23,6 +23,18 @@ struct ServerPulseApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var monitor: Monitor?
 
+    /// First launch with nothing configured: open the settings window instead of an empty menu.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let monitor = self?.monitor else { return }
+                let forced = CommandLine.arguments.contains("--open-settings")
+                guard forced || (monitor.configError == nil && monitor.config.servers.isEmpty) else { return }
+                SettingsWindowController.shared.show(monitor: monitor)
+            }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { monitor?.shutdown() }
     }

@@ -1,8 +1,18 @@
+import AppKit
 import Foundation
 import ServiceManagement
 import WidgetKit
 
-/// Owns one `ServerStream` per configured server, publishes their readings to the menu bar UI and
+/// Something that produces readings for one server: a live SSH stream, or simulated data in demo mode.
+protocol StatusSource: AnyObject {
+    func start()
+    func stop()
+    func restart()
+}
+
+extension ServerStream: StatusSource {}
+
+/// Owns one status source per configured server, publishes their readings to the menu bar UI and
 /// mirrors them into the shared container for the widget.
 @MainActor
 final class Monitor: ObservableObject {
@@ -10,19 +20,36 @@ final class Monitor: ObservableObject {
     @Published private(set) var configError: String?
     @Published private(set) var config = AppConfig(refreshSeconds: 10, servers: [])
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+    /// Server the settings window should select when it opens (set from a card's context menu).
+    @Published var settingsSelection: String?
 
-    private var streams: [String: ServerStream] = [:]
-    private var watcher: DispatchSourceFileSystemObject?
-    private var reloadWork: DispatchWorkItem?
+    /// `--demo`: simulated servers, no SSH, nothing written for the widget. Used for screenshots.
+    let isDemo = CommandLine.arguments.contains("--demo")
+
+    private var sources: [String: StatusSource] = [:]
+    private var names: [String: String] = [:]
+    private var configWatchTimer: Timer?
+    private var configModifiedAt: Date?
     private var lastWidgetReload = Date.distantPast
     private var pendingWidgetReload: DispatchWorkItem?
+    /// What the widget last showed, keyed by server: tells a real change from a routine new sample.
+    private var lastWidgetShape: [String: String] = [:]
+    /// Last good reading per server, so a reconnect or relaunch shows old figures, not blanks.
+    private var lastKnown: [String: ServerStatus] = [:]
+    private var wakeObserver: NSObjectProtocol?
 
     static let widgetKind = "ServerPulseWidget"
 
     init() {
+        if !isDemo, let previous = SharedStore.read() {
+            for status in previous.servers where status.sampledAt != nil {
+                lastKnown[status.id] = status
+            }
+        }
         Task { @MainActor [weak self] in
             self?.loadConfig()
-            self?.watchConfigDirectory()
+            self?.watchConfigFile()
+            self?.observeWake()
         }
     }
 
@@ -43,74 +70,154 @@ final class Monitor: ObservableObject {
         do {
             let loaded = try ConfigStore.load()
             configError = nil
-            if loaded != config || streams.isEmpty { apply(loaded) }
+            if loaded != config || sources.isEmpty { apply(loaded) }
         } catch {
             configError = error.localizedDescription
         }
     }
 
+    /// Saves settings and applies them straight away. Returns an error message on failure.
+    @discardableResult
+    func save(_ newConfig: AppConfig) -> String? {
+        do {
+            try ConfigStore.save(newConfig)
+            configError = nil
+            apply(newConfig)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Reconnects only what changed: renaming or reordering a server keeps its live session.
     private func apply(_ newConfig: AppConfig) {
-        streams.values.forEach { $0.stop() }
-        streams.removeAll()
+        let intervalChanged = newConfig.interval != config.interval
         config = newConfig
 
         var seen = Set<String>()
         let servers = newConfig.servers.filter { seen.insert($0.id).inserted }
-        statuses = servers.map { .placeholder(id: $0.id, name: $0.name, host: $0.host) }
+        let wanted = Set(servers.map(\.id))
 
-        for server in servers {
-            // ServerStream always calls back on the main thread.
-            let stream = ServerStream(config: server, interval: newConfig.interval) { [weak self] status in
-                MainActor.assumeIsolated { self?.receive(status) }
-            }
-            streams[server.id] = stream
-            stream.start()
+        for (id, source) in sources where intervalChanged || !wanted.contains(id) {
+            source.stop()
+            sources[id] = nil
         }
-        publishSnapshot(force: true)
+
+        names = Dictionary(servers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let previous = Dictionary(statuses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        statuses = servers.map { server in
+            var status: ServerStatus
+            if sources[server.id] != nil, let current = previous[server.id] {
+                status = current
+            } else if var known = lastKnown[server.id] {
+                // Show the last figures while connecting rather than an empty card.
+                known.reachable = false
+                known.error = nil
+                status = known
+            } else {
+                status = .placeholder(id: server.id, name: server.name, host: server.host)
+            }
+            status.name = server.name
+            status.host = server.host
+            return status
+        }
+
+        for server in servers where sources[server.id] == nil {
+            let source: StatusSource
+            if isDemo {
+                source = DemoSource(config: server, interval: newConfig.interval) { [weak self] status in
+                    MainActor.assumeIsolated { self?.receive(status) }
+                }
+            } else {
+                // ServerStream always calls back on the main thread.
+                source = ServerStream(config: server, interval: newConfig.interval) { [weak self] status in
+                    MainActor.assumeIsolated { self?.receive(status) }
+                }
+            }
+            sources[server.id] = source
+            source.start()
+        }
+        publishSnapshot()
     }
 
-    /// Editors usually save by replacing the file, so watch the folder rather than the file.
-    private func watchConfigDirectory() {
-        let path = ConfigStore.directory.path
-        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        let descriptor = open(path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
-                                                               eventMask: [.write, .rename, .delete],
-                                                               queue: .main)
-        source.setEventHandler { [weak self] in
+    /// Polls the file's modification date: catches both in-place edits and editors that save by
+    /// replacing the file, which a single file-system watcher does not.
+    private func watchConfigFile() {
+        configModifiedAt = Self.modificationDate()
+        configWatchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.reloadWork?.cancel()
-                let work = DispatchWorkItem { MainActor.assumeIsolated { self?.loadConfig() } }
-                self?.reloadWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+                guard let self else { return }
+                let current = Self.modificationDate()
+                if current != self.configModifiedAt {
+                    self.configModifiedAt = current
+                    self.loadConfig()
+                }
             }
         }
-        source.setCancelHandler { close(descriptor) }
-        source.resume()
-        watcher = source
+    }
+
+    private static func modificationDate() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: ConfigStore.fileURL.path))?[.modificationDate] as? Date
+    }
+
+    /// SSH sessions do not survive sleep. Reconnect as soon as the Mac wakes instead of waiting for
+    /// the stall watchdog.
+    private func observeWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Give Wi-Fi a moment to come back.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    MainActor.assumeIsolated { self.refreshAll() }
+                }
+            }
+        }
     }
 
     func refreshAll() {
-        streams.values.forEach { $0.restart() }
+        sources.values.forEach { $0.restart() }
     }
 
     // MARK: - Readings
 
     private func receive(_ status: ServerStatus) {
         guard let index = statuses.firstIndex(where: { $0.id == status.id }) else { return }
+        var status = status
+        status.name = names[status.id] ?? status.name
+        if status.reachable, status.sampledAt != nil {
+            lastKnown[status.id] = status
+        } else if status.cpuPercent == nil, var known = lastKnown[status.id] {
+            // A failure before the first sample of this session: keep showing the last figures.
+            known.reachable = false
+            known.error = status.error
+            known.name = status.name
+            status = known
+        }
         statuses[index] = status
-        publishSnapshot(force: false)
+        publishSnapshot()
     }
 
-    /// Writes the snapshot every time, but asks WidgetKit to reload at most once a minute: the
-    /// system budgets widget reloads, and the widget shows its own "updated" time anyway.
-    private func publishSnapshot(force: Bool) {
+    /// Writes the snapshot every time. WidgetKit is asked to redraw straight away when something
+    /// the widget shows changes state (a server comes up, drops, or is added), and otherwise at most
+    /// once a minute: the system budgets widget reloads.
+    private func publishSnapshot() {
+        guard !isDemo else { return }
         SharedStore.write(Snapshot(servers: statuses, updatedAt: Date()))
+
+        let shape = Dictionary(statuses.map { status -> (String, String) in
+            let state = status.reachable ? "up" : (status.error == nil ? "connecting" : "down")
+            let level = status.reachable ? "\(Level(percent: status.peakPercent))" : ""
+            return (status.id, "\(status.name)|\(state)|\(level)")
+        }, uniquingKeysWith: { first, _ in first })
+        // "Connecting" is transient: not worth spending a reload on.
+        let changed = shape != lastWidgetShape && !shape.values.contains { $0.contains("|connecting|") }
 
         let minimumGap: TimeInterval = 60
         let elapsed = Date().timeIntervalSince(lastWidgetReload)
-        if force || elapsed >= minimumGap {
+        if changed || elapsed >= minimumGap {
+            lastWidgetShape = shape
             reloadWidget()
         } else if pendingWidgetReload == nil {
             let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.reloadWidget() } }
@@ -142,6 +249,66 @@ final class Monitor: ObservableObject {
     }
 
     func shutdown() {
-        streams.values.forEach { $0.stop() }
+        sources.values.forEach { $0.stop() }
+        configWatchTimer?.invalidate()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+    }
+}
+
+/// Plausible, slowly drifting readings for `--demo`.
+final class DemoSource: StatusSource {
+    private let config: ServerConfig
+    private let interval: Int
+    private let onUpdate: (ServerStatus) -> Void
+    private var timer: Timer?
+    private var cpu: Double
+    private var mem: Double
+    private let disk: Double
+    private let started = Date()
+
+    init(config: ServerConfig, interval: Int, onUpdate: @escaping (ServerStatus) -> Void) {
+        self.config = config
+        self.interval = interval
+        self.onUpdate = onUpdate
+        var seed = UInt64(abs(config.name.hashValue % 1000))
+        func next() -> Double { seed = seed &* 6364136223846793005 &+ 1; return Double(seed % 1000) / 1000 }
+        cpu = 5 + next() * 40
+        mem = 25 + next() * 45
+        disk = 15 + next() * 60
+    }
+
+    func start() {
+        emit()
+        timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(interval), repeats: true) { [weak self] _ in
+            self?.emit()
+        }
+    }
+
+    func stop() { timer?.invalidate(); timer = nil }
+    func restart() { emit() }
+
+    private func emit() {
+        cpu = min(max(cpu + Double.random(in: -6...6), 1), 95)
+        mem = min(max(mem + Double.random(in: -1...1), 10), 92)
+        let gib = 1_073_741_824.0
+        var status = ServerStatus(id: config.id, name: config.name, host: config.host, reachable: true)
+        status.cpuPercent = cpu
+        status.cores = 4
+        status.load = [cpu / 25, cpu / 28, cpu / 30]
+        status.memTotal = 8 * gib
+        status.memAvailable = 8 * gib * (1 - mem / 100)
+        status.swapTotal = 2 * gib
+        status.swapFree = 2 * gib * 0.9
+        status.diskTotal = 80 * gib
+        status.diskUsed = 80 * gib * disk / 100
+        status.uptime = 86_400 * 23 + Date().timeIntervalSince(started)
+        status.containerCount = config.collectDocker ? 6 : nil
+        status.topContainers = config.collectDocker ? [
+            ContainerStat(name: "web", cpuPercent: cpu / 3, memoryBytes: 0.42 * gib),
+            ContainerStat(name: "postgres", cpuPercent: 1.2, memoryBytes: 0.21 * gib),
+            ContainerStat(name: "redis", cpuPercent: 0.4, memoryBytes: 0.03 * gib),
+        ] : nil
+        status.sampledAt = Date()
+        onUpdate(status)
     }
 }

@@ -73,7 +73,7 @@ final class ServerStream {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = sshArguments()
+        process.arguments = config.sshArguments(remoteCommand: "sh -s")
 
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.standardInput = stdin
@@ -110,24 +110,6 @@ final class ServerStream {
             try? writer.write(contentsOf: Data(script.utf8))
             try? writer.close()
         }
-    }
-
-    private func sshArguments() -> [String] {
-        var args = [
-            "-T",
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=10",
-            "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=3",
-            "-o", "LogLevel=ERROR",
-        ]
-        if let port = config.port { args += ["-p", String(port)] }
-        if let identity = config.identityFile, !identity.isEmpty {
-            args += ["-i", (identity as NSString).expandingTildeInPath, "-o", "IdentitiesOnly=yes"]
-        }
-        if let user = config.user, !user.isEmpty { args += ["-l", user] }
-        args += [config.host, "sh -s"]
-        return args
     }
 
     private func didTerminate(_ ended: Process) {

@@ -6,16 +6,25 @@ desktop widget.
 No agent to install on the servers and no account anywhere: Server Pulse uses the `ssh` you already
 have. If `ssh myserver` works in Terminal, it works here.
 
+<p align="center">
+  <img src="docs/menu.png" alt="The Server Pulse menu with three servers showing CPU, RAM, swap and disk bars" width="360">
+  &nbsp;
+  <img src="docs/widget-medium.png" alt="Medium desktop widget with CPU, RAM and disk for three servers" width="364">
+</p>
+
 ## Features
 
 - **Compact menu bar icon** that turns into a flame when a server runs hot and a warning sign when
   one is unreachable; click it for the details
+- **Settings window** to add, rename, reorder and test servers, pick an SSH key, and import hosts
+  from `~/.ssh/config`. No JSON editing needed
 - **Per-server cards**: CPU (with load and core count), RAM, swap and disk, with uptime
 - **Docker aware**: container count and the busiest containers by memory. Coolify resource names
   and Docker Compose service names are shown instead of generated container names
 - **Desktop widget** in small, medium and large sizes (macOS 14+)
 - **One SSH session per server**: the remote shell streams a sample every few seconds, so there is a
-  single login instead of one per refresh. Sessions reconnect on their own after network drops
+  single login instead of one per refresh. Sessions reconnect on their own after network drops and
+  as soon as the Mac wakes from sleep; meanwhile the last readings stay visible, dimmed
 - **Reads only `/proc`, `df` and `docker`**. Nothing is written on the server
 
 ## Requirements
@@ -47,11 +56,32 @@ Put your team ID and your "Apple Development" identity in `Config/Local.xcconfig
 membership is not needed for a local build; the personal team you get by signing in to Xcode with
 an Apple ID should be enough.
 
-## Configure
+## Quick start
 
-On first launch Server Pulse creates `~/.config/server-pulse/servers.json`, pre-filled with the
-hosts in your `~/.ssh/config`. Click **Edit Servers…** in the menu to change it; the app reloads
-the file as soon as you save.
+1. Launch Server Pulse. With no servers configured, the settings window opens by itself.
+   Later, open it from the menu bar icon: **Settings…** (⌘,).
+2. Click **+**, then fill in a **Name** (anything you like) and the **Host**. Add a **User**,
+   **Port** or **SSH key** only if `ssh` needs them. Already have hosts in `~/.ssh/config`? Use
+   **⋯ ▸ Import Hosts from ~/.ssh/config**.
+3. Click **Test Connection**. You should see something like
+   `Connected · Linux 6.8.0 · 4 cores · Docker available`.
+4. Click **Save**. The server appears in the menu straight away.
+
+<p align="center">
+  <img src="docs/settings.png" alt="Settings window with a server list on the left and the connection form on the right" width="620">
+</p>
+
+To rename a server, change its name and save: the live connection is kept. Drag servers in the
+list to reorder them. Right-click a card in the menu to jump to its settings.
+
+Server Pulse never asks for passwords. If **Test Connection** reports that the host key is unknown,
+it offers **Trust Host Key and Retry**. Use it only for a server you control.
+
+## Configuration file
+
+Everything in the settings window is stored in `~/.config/server-pulse/servers.json`, which you
+can also edit by hand or keep in your dotfiles. The app picks up changes as soon as the file is
+saved. On first launch the file is pre-filled with the hosts in `~/.ssh/config`.
 
 ```json
 {
@@ -75,16 +105,23 @@ the file as soon as you save.
 | `docker` | no | Set to `false` to skip container figures. Default `true` |
 | `refreshSeconds` | no | Seconds between samples, 2–300. Default 10 |
 
-Servers are contacted with `BatchMode=yes`, so Server Pulse never asks for a password and never
-accepts an unknown host key on your behalf. If a card says the host key is not trusted, run
-`ssh <host>` once in Terminal and accept it there.
+Set `SERVER_PULSE_CONFIG_DIR` to use a different folder. Launching with `--demo` shows simulated
+servers without connecting anywhere, which is how the screenshots here were made.
 
 ## Adding the widget
 
 Right-click the desktop, choose **Edit Widgets…**, search for **Server Pulse** and drag a size onto
-the desktop or into Notification Center. The widget shows what the app last sampled; it dims when
-the readings are more than five minutes old (for example when the app is not running).
-Tick **Open at Login** in the menu so it keeps running.
+the desktop or into Notification Center.
+
+<p align="center">
+  <img src="docs/widget-small.png" alt="Small widget showing two servers" width="170">
+</p>
+
+The widget draws what the app last sampled. macOS limits how often widgets redraw, so it refreshes
+about once a minute, and immediately when a server goes down or comes back. A server that is
+reconnecting keeps its last figures, dimmed, with "connecting…" or "offline" next to its name. The
+whole widget dims when the readings are more than five minutes old, for example when the app is not
+running. Tick **Open at Login** so it keeps running.
 
 ## How it works
 

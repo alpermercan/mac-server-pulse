@@ -120,13 +120,16 @@ private struct CompactServer: View {
             HStack(spacing: 5) {
                 StatusDot(status: status, stale: stale, size: 6)
                 Text(status.name).font(.caption.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 2)
+                StateBadge(status: status)
             }
-            if status.reachable {
-                MiniMeter(label: "CPU", percent: status.cpuPercent)
-                MiniMeter(label: "RAM", percent: status.memPercent)
-                MiniMeter(label: "DSK", percent: status.diskPercent)
-            } else {
-                Text("unreachable").font(.caption2).foregroundStyle(.red)
+            if status.hasReadings {
+                Group {
+                    MiniMeter(label: "CPU", percent: status.cpuPercent)
+                    MiniMeter(label: "RAM", percent: status.memPercent)
+                    MiniMeter(label: "DSK", percent: status.diskPercent)
+                }
+                .opacity(status.reachable ? 1 : 0.45)
             }
         }
     }
@@ -169,10 +172,11 @@ private struct RowServer: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text("unreachable").font(.caption2).foregroundStyle(.red)
+                    StateBadge(status: status)
                 }
             }
-            if status.reachable {
+            if status.hasReadings {
+                VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Column(label: "CPU", percent: status.cpuPercent)
                     Column(label: "RAM", percent: status.memPercent)
@@ -197,6 +201,8 @@ private struct RowServer: View {
                     }
                     .padding(.top, 2)
                 }
+                }
+                .opacity(status.reachable ? 1 : 0.45)
             }
         }
     }
@@ -224,6 +230,31 @@ private struct Column: View {
             }
             .font(.system(size: 9))
             MeterBar(percent: percent, height: 4)
+        }
+    }
+}
+
+extension ServerStatus {
+    /// Has at least one reading to draw, even if it is from before a reconnect.
+    var hasReadings: Bool { cpuPercent != nil || memTotal != nil || diskTotal != nil }
+
+    /// Short state shown next to the name when the server is not live.
+    var stateLabel: String? {
+        if reachable { return nil }
+        return error == nil ? "connecting…" : "offline"
+    }
+}
+
+/// Grey "connecting…" while a session is being re-established, red "offline" after a failure.
+private struct StateBadge: View {
+    var status: ServerStatus
+
+    var body: some View {
+        if let label = status.stateLabel {
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(status.error == nil ? Color.secondary : Color.red)
+                .lineLimit(1)
         }
     }
 }

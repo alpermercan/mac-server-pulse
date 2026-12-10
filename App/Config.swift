@@ -11,8 +11,32 @@ struct ServerConfig: Codable, Hashable, Identifiable {
     /// Collect container counts and the busiest containers. Defaults to `true`.
     var docker: Bool?
 
-    var id: String { "\(name)|\(user ?? "")@\(host):\(port ?? 22)" }
+    /// Identifies the connection, not the label: renaming a server keeps its live session.
+    var id: String { "\(user ?? "")@\(host):\(port ?? 22)|\(identityFile ?? "")|\(collectDocker)" }
     var collectDocker: Bool { docker ?? true }
+}
+
+extension ServerConfig {
+    /// Arguments for `/usr/bin/ssh`. `BatchMode` means ssh never prompts: no passwords, and unknown
+    /// host keys are refused unless `acceptNewHostKey` is set by an explicit user action.
+    func sshArguments(remoteCommand: String, connectTimeout: Int = 10, acceptNewHostKey: Bool = false) -> [String] {
+        var args = [
+            "-T",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=\(connectTimeout)",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
+            "-o", "LogLevel=ERROR",
+        ]
+        if acceptNewHostKey { args += ["-o", "StrictHostKeyChecking=accept-new"] }
+        if let port { args += ["-p", String(port)] }
+        if let identity = identityFile, !identity.isEmpty {
+            args += ["-i", (identity as NSString).expandingTildeInPath, "-o", "IdentitiesOnly=yes"]
+        }
+        if let user, !user.isEmpty { args += ["-l", user] }
+        args += [host, remoteCommand]
+        return args
+    }
 }
 
 struct AppConfig: Codable, Equatable {
@@ -24,8 +48,12 @@ struct AppConfig: Codable, Equatable {
 }
 
 enum ConfigStore {
+    /// `~/.config/server-pulse`, or `$SERVER_PULSE_CONFIG_DIR` when set (handy for testing).
     static var directory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if let custom = ProcessInfo.processInfo.environment["SERVER_PULSE_CONFIG_DIR"], !custom.isEmpty {
+            return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/server-pulse", isDirectory: true)
     }
 
