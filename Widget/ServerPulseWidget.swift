@@ -1,5 +1,17 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
+
+/// Readings older than this are shown greyed out: the app is probably not running.
+private let staleAfter: TimeInterval = 20 * 60
+
+/// Tapping the refresh button runs this in the widget; WidgetKit then reloads the timeline
+/// straight away, outside the daily reload budget, and the widget reads the newest snapshot.
+struct RefreshPulseIntent: AppIntent {
+    static var title: LocalizedStringResource = "Refresh Server Pulse"
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult { .result() }
+}
 
 struct PulseEntry: TimelineEntry {
     var date: Date
@@ -17,9 +29,15 @@ struct PulseProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<PulseEntry>) -> Void) {
-        let entry = PulseEntry(date: Date(), snapshot: SharedStore.read())
+        let now = Date()
+        let snapshot = SharedStore.read()
+        var entries = [PulseEntry(date: now, snapshot: snapshot)]
+        // A second entry greys the readings out on time if no reload comes before then.
+        if let updated = snapshot?.updatedAt, updated.addingTimeInterval(staleAfter) > now {
+            entries.append(PulseEntry(date: updated.addingTimeInterval(staleAfter + 1), snapshot: snapshot))
+        }
         // The app pushes reloads while it runs; this is only the fallback.
-        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(5 * 60))))
+        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(30 * 60))))
     }
 }
 
@@ -42,10 +60,9 @@ struct PulseWidgetView: View {
 
     private var servers: [ServerStatus] { entry.snapshot?.servers ?? [] }
 
-    /// Readings older than this are shown greyed out: the app is probably not running.
     private var isStale: Bool {
         guard let updated = entry.snapshot?.updatedAt else { return true }
-        return entry.date.timeIntervalSince(updated) > 5 * 60
+        return entry.date.timeIntervalSince(updated) > staleAfter
     }
 
     var body: some View {
@@ -78,10 +95,18 @@ struct PulseWidgetView: View {
 
     private var footer: some View {
         HStack(spacing: 3) {
-            if let updated = entry.snapshot?.updatedAt {
-                Text(updated, style: .relative)
-                Text("ago")
+            Button(intent: RefreshPulseIntent()) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.clockwise")
+                    if let updated = entry.snapshot?.updatedAt {
+                        Text(updated, style: .relative)
+                        Text("ago")
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("Refresh now")
             Spacer()
             if family != .systemSmall, servers.count > visibleCount {
                 Text("+\(servers.count - visibleCount) more")

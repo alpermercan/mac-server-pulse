@@ -142,11 +142,13 @@ the desktop or into Notification Center.
   <img src="docs/widget-small.png" alt="Small widget showing two servers" width="170">
 </p>
 
-The widget draws what the app last sampled. macOS limits how often widgets redraw, so it refreshes
-about once a minute, and immediately when a server goes down or comes back. A server that is
-reconnecting keeps its last figures, dimmed, with "connecting…" or "offline" next to its name. The
-whole widget dims when the readings are more than five minutes old, for example when the app is not
-running. Tick **Open at Login** so it keeps running.
+The widget draws what the app last sampled. macOS gives a background app a small daily budget of
+widget redraws and ignores further requests once it is spent, so the app asks for one every 15
+minutes, and within 5 minutes when a server goes down, comes back or crosses a threshold. Click the
+↻ time stamp at the bottom of the widget to redraw it with the latest readings at any moment: that
+is not counted against the budget. A server that is reconnecting keeps its last figures, dimmed,
+with "connecting…" or "offline" next to its name. The whole widget dims when the readings are more
+than 20 minutes old, for example when the app is not running. Tick **Open at Login** so it keeps running.
 
 ## How it works
 

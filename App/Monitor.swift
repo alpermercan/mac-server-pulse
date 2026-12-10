@@ -32,6 +32,7 @@ final class Monitor: ObservableObject {
     private var configModifiedAt: Date?
     private var lastWidgetReload = Date.distantPast
     private var pendingWidgetReload: DispatchWorkItem?
+    private var pendingWidgetReloadDue: Date?
     /// What the widget last showed, keyed by server: tells a real change from a routine new sample.
     private var lastWidgetShape: [String: String] = [:]
     /// Last good reading per server, so a reconnect or relaunch shows old figures, not blanks.
@@ -199,37 +200,46 @@ final class Monitor: ObservableObject {
         publishSnapshot()
     }
 
-    /// Writes the snapshot every time. WidgetKit is asked to redraw straight away when something
-    /// the widget shows changes state (a server comes up, drops, or is added), and otherwise at most
-    /// once a minute: the system budgets widget reloads.
+    /// Writes the snapshot every time, but asks WidgetKit to redraw sparingly: an app that is not
+    /// in the foreground gets a small daily budget of widget reloads, and once it is spent the
+    /// system ignores further requests for hours. A change of state (a server comes up, drops, is
+    /// added or crosses a threshold) redraws within a few minutes; otherwise every quarter hour.
+    /// The widget's own refresh button is not budgeted and always shows the latest readings.
     private func publishSnapshot() {
         guard !isDemo else { return }
         SharedStore.write(Snapshot(servers: statuses, updatedAt: Date()))
 
-        let shape = Dictionary(statuses.map { status -> (String, String) in
+        let shape = widgetShape()
+        // "Connecting" is transient: not worth spending a reload on.
+        let changed = shape != lastWidgetShape && !shape.values.contains { $0.contains("|connecting|") }
+        let gap: TimeInterval = changed ? 5 * 60 : 15 * 60
+        let due = lastWidgetReload.addingTimeInterval(gap)
+
+        if due <= Date() {
+            reloadWidget()
+        } else if pendingWidgetReloadDue.map({ $0 > due }) ?? true {
+            pendingWidgetReload?.cancel()
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.reloadWidget() } }
+            pendingWidgetReload = work
+            pendingWidgetReloadDue = due
+            DispatchQueue.main.asyncAfter(deadline: .now() + due.timeIntervalSinceNow, execute: work)
+        }
+    }
+
+    private func widgetShape() -> [String: String] {
+        Dictionary(statuses.map { status -> (String, String) in
             let state = status.reachable ? "up" : (status.error == nil ? "connecting" : "down")
             let level = status.reachable ? "\(Level(percent: status.peakPercent))" : ""
             return (status.id, "\(status.name)|\(state)|\(level)")
         }, uniquingKeysWith: { first, _ in first })
-        // "Connecting" is transient: not worth spending a reload on.
-        let changed = shape != lastWidgetShape && !shape.values.contains { $0.contains("|connecting|") }
-
-        let minimumGap: TimeInterval = 60
-        let elapsed = Date().timeIntervalSince(lastWidgetReload)
-        if changed || elapsed >= minimumGap {
-            lastWidgetShape = shape
-            reloadWidget()
-        } else if pendingWidgetReload == nil {
-            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.reloadWidget() } }
-            pendingWidgetReload = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + minimumGap - elapsed, execute: work)
-        }
     }
 
     private func reloadWidget() {
         pendingWidgetReload?.cancel()
         pendingWidgetReload = nil
+        pendingWidgetReloadDue = nil
         lastWidgetReload = Date()
+        lastWidgetShape = widgetShape()
         WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
     }
 
