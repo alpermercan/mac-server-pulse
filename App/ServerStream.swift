@@ -21,6 +21,8 @@ final class ServerStream {
     private var retryWork: DispatchWorkItem?
     private var watchdog: Timer?
     private var stopped = false
+    /// Set while we end the session on purpose, so its exit is not reported as an error.
+    private var restarting = false
 
     private static let blockMarker = Data("---END---\n".utf8)
 
@@ -54,7 +56,8 @@ final class ServerStream {
         retryWork?.cancel()
         retryDelay = 3
         if let process, process.isRunning {
-            process.terminate() // the termination handler reconnects
+            restarting = true
+            process.terminate() // the termination handler reconnects without reporting an error
         } else {
             connect()
         }
@@ -116,6 +119,12 @@ final class ServerStream {
         guard ended === process else { return }
         process = nil
         guard !stopped else { return }
+        if restarting {
+            // Deliberate restart: keep the current figures on screen until the new session reports.
+            restarting = false
+            connect()
+            return
+        }
         let message = Self.describe(stderr: stderrText, exitCode: ended.terminationStatus)
         fail(message)
         scheduleRetry()
