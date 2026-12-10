@@ -1,0 +1,16 @@
+// Shared build settings. Put your own values in Config/Local.xcconfig (git-ignored);
+// see Config/Local.xcconfig.example.
+
+BUNDLE_ID_PREFIX = com.ailancer
+
+// Leave empty to build ad-hoc signed: the menu bar app works, but macOS will not load the
+// desktop widget without a real signing team.
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+
+// The app and the widget share readings through this App Group. Mac App Groups prefixed with
+// the team ID need no provisioning profile.
+APP_GROUP_ID = $(DEVELOPMENT_TEAM).$(BUNDLE_ID_PREFIX).ServerPulse
+
+#include? "Local.xcconfig"

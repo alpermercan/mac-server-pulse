@@ -1,0 +1,8 @@
+build/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+.DS_Store
+Config/Local.xcconfig
+Resources/AppIcon.icns
+dist/

@@ -1,0 +1,8 @@
+// Copy to Config/Local.xcconfig and fill in. Find your team ID with:
+//   security find-identity -v -p codesigning
+// then: security find-certificate -c "Apple Development: <Name>" -p | openssl x509 -noout -subject
+// (the team ID is the OU= field).
+
+DEVELOPMENT_TEAM = ABCDE12345
+CODE_SIGN_IDENTITY = Apple Development
+// BUNDLE_ID_PREFIX = com.yourname
